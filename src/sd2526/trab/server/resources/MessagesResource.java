@@ -8,6 +8,7 @@ import sd2526.trab.api.Message;
 import sd2526.trab.api.User;
 import sd2526.trab.api.rest.RestMessages;
 
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,7 +64,26 @@ public class MessagesResource implements RestMessages {
     @Produces(MediaType.APPLICATION_JSON)
     @Override
     public Message getMessage(@PathParam(NAME) String name, String mid, @QueryParam(PWD) String pwd) {
-        return null;
+        log.info("getSender : name = " + name + "; pwd = " + pwd + "message id : mid = " + mid);
+        if (name == null || pwd == null || mid == null){
+            log.info("Name or Password or Message Id null.");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
+        }
+            Message ConfirmedMessage = null;
+
+            for (Message message : messages.keySet()){
+                Map<User, Set<String>> usersMap = messages.get(message);
+                Set<User> usersSet = usersMap.keySet();
+                for (User user : usersSet){
+                    if (user.getName().equals(name) && user.getPwd().equals(pwd) && message.getId().equals(mid)){
+                        ConfirmedMessage = message;
+                        return ConfirmedMessage;
+                    }
+                }
+        }
+
+        log.info("User does not exist or Password is incorrect or Message does not exist.");
+        throw new WebApplicationException(Response.Status.FORBIDDEN);
     }
 
     @GET
