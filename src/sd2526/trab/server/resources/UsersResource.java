@@ -1,13 +1,19 @@
 package sd2526.trab.server.resources;
 
 import jakarta.inject.Singleton;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.hibernate.NonUniqueObjectException;
+import org.hibernate.StaleObjectStateException;
+import org.hibernate.TransientObjectException;
 import sd2526.trab.api.User;
 import sd2526.trab.api.rest.RestUsers;
+import sd2526.trab.server.persistence.Hibernate;
 
 import javax.swing.text.html.parser.Entity;
+import java.lang.reflect.Executable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -17,11 +23,13 @@ import java.util.logging.Logger;
 
 @Singleton
 public class UsersResource implements RestUsers {
-    private final Map<String,User> users;
-    private static Logger Log = Logger.getLogger(UsersResource.class.getName());
+    private final Hibernate hibernate;
+    private final Map<String, User> users;
+    public static Logger Log = Logger.getLogger(UsersResource.class.getName());
 
     public UsersResource() {
         this.users = new ConcurrentHashMap<String, User>();
+        hibernate = Hibernate.getInstance();
     }
 
     @POST
@@ -39,14 +47,15 @@ public class UsersResource implements RestUsers {
         }
 
         // Insert new user, checking if name already exists
-        User existing = users.putIfAbsent(user.getName(), user);
-        if (existing != null) {
-            // Same user (same pwd and displayName) is considered a success
-            if (existing.getPwd().equals(user.getPwd()) && existing.getDisplayName().equals(user.getDisplayName())) {
-                return existing.getName() + "@" + existing.getDomain();
-            }
-            Log.info("User already exists with different data.");
+        try {
+            hibernate.persist(user);
+        } catch (ConstraintViolationException e) {
+            e.printStackTrace();
+            Log.info("User already exists.");
             throw new WebApplicationException(Response.Status.CONFLICT);
+        } catch (Exception x) {
+            x.printStackTrace();
+            throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
         }
 
         return user.getName() + "@" + user.getDomain();
@@ -55,7 +64,7 @@ public class UsersResource implements RestUsers {
     @GET
     @Produces(MediaType.APPLICATION_JSON)
     @Consumes(MediaType.APPLICATION_JSON)
-    @Path("/{"+NAME+"}")
+    @Path("/{" + NAME + "}")
     @Override
     public User getUser(@PathParam(NAME) String name, @QueryParam(PWD) String pwd) {
         Log.info("getUser : name = " + name + "; pwd = " + pwd);
@@ -65,7 +74,13 @@ public class UsersResource implements RestUsers {
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
 
-        var user = users.get(name);
+        User user = null;
+        try {
+            user = hibernate.get(User.class, name);
+        } catch (Exception x) {
+            x.printStackTrace();
+            throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
+        }
 
         // Check if user exists and password matches
         if (user == null || !user.getPwd().equals(pwd)) {
@@ -80,17 +95,44 @@ public class UsersResource implements RestUsers {
     @PUT
     @Produces(MediaType.APPLICATION_JSON)
     @Consumes(MediaType.APPLICATION_JSON)
-    @Path("/{"+NAME+"}")
+    @Path("/{" + NAME + "}")
     @Override
     public User updateUser(@PathParam(NAME) String name, @QueryParam(PWD) String pwd, User info) {
         Log.info("updateUser : name = " + name + "; pwd = " + pwd + " ; info = " + info);
-        User user;
-        if ((user = getUser(name,pwd)) != null){
-            users.replace(name,info);
-            return user;
+        if (name == null || pwd == null) {
+            Log.info("Name or Password is null.");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        throw new WebApplicationException(Response.Status.NOT_IMPLEMENTED);
-    }
+        if (info.getName() == null || info.getPwd() == null || info.getDomain() == null || info.getDisplayName() == null) {
+            Log.info("Some Info Credentials may be null");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
+        }
+        info.setName(name);
+        info.setPwd(pwd);
+        User var;
+        if ((var = getUser(name,pwd)) != null){
+            try {
+                hibernate.update(info);
+                return info;
+            } catch (StaleObjectStateException s) {
+                Log.info("Data changed while updating");
+                s.printStackTrace();
+                throw new WebApplicationException(Response.Status.CONFLICT);
+            } catch (TransientObjectException t) {
+                Log.info("Object does not exist in the database");
+                throw new WebApplicationException(Response.Status.NOT_FOUND);
+            } catch (ConstraintViolationException c) {
+                Log.info("Object does not meet constraints of the database");
+                throw new WebApplicationException(Response.Status.CONFLICT);
+            } catch (Exception x) {
+                x.printStackTrace();
+                throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
+            }
+        } else {
+            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
+        }
+
+}
 
     @DELETE
     @Produces(MediaType.APPLICATION_JSON)
@@ -104,11 +146,25 @@ public class UsersResource implements RestUsers {
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
         User var;
-        if ((var = users.get(name)) != null){
-            users.remove(name,var);
-            return var;
+        if ((var = getUser(name,pwd)) != null){
+        try {
+            hibernate.delete(var);
+        } catch (ConstraintViolationException c){
+            c.printStackTrace();
+            Log.info("Variable does not meet the database constraints");
+            throw new WebApplicationException(Response.Status.CONFLICT);
+        } catch (TransientObjectException t){
+            t.printStackTrace();
+            Log.info("User does not Exist in the database");
+        } catch (Exception x){
+            x.printStackTrace();
+            throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
         }
-        throw new WebApplicationException(Response.Status.NOT_IMPLEMENTED);
+            return var;
+        } else {
+            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
+        }
+
     }
 
     @GET
@@ -118,20 +174,21 @@ public class UsersResource implements RestUsers {
     @Override
     public List<User> searchUsers(@PathParam(NAME) String name, @QueryParam(PWD) String pwd, String pattern) {
         Log.info("searchUsers : name = " + name + "; pwd = " + pwd + "; pattern = " + pattern);
-        if (getUser(name,pwd) != null){
-            if (pattern == null){
-                return (List<User>) users.values();
-            }
-            Collection<User> list = users.values();
-            List<User> usersList = new ArrayList<>();
-            for (User user : list){
-                if (user.getPwd().contains(pattern)){
-                    user.setPwd(null);
-                    usersList.add(user);
-                }
-            }
-            return usersList;
+        if (name == null || pwd == null || pattern == null){
+            Log.info("Name, Password or Pattern is null");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        throw new WebApplicationException(Response.Status.NOT_IMPLEMENTED);
+        User var;
+        if ((var = getUser(name,pwd)) != null){
+            try {
+                List<User> list = hibernate.jpql("SELECT u FROM User u WHERE u.name LIKE '%" + pattern +
+                        "%'",User.class);
+                return list;
+            } catch (Exception e){
+                e.printStackTrace();
+                throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
+            }
+        }
+        throw new WebApplicationException(Response.Status.UNAUTHORIZED);
     }
 }

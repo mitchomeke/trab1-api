@@ -1,4 +1,4 @@
 package sd2526.trab.clients.MessagesClient;
 
-public class GetMessagesClient {
+public class GetAllMessagesClient {
 }

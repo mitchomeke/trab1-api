@@ -21,6 +21,6 @@
 		<property name="hibernate.dbcp.minIdle">5</property>
 		<property name="hibernate.dbcp.maxWaitMillis">-1</property>
 		<!-- Entities stored in the database -->
-		<mapping class="sd2526.trab.api.User" />
+		<mapping class="lab3.api.User" />
 	</session-factory>
 </hibernate-configuration>
