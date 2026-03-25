@@ -64,4 +64,7 @@ public class User {
                 ", domain='" + domain + '\'' +
                 '}';
     }
+    public String getFullId(){
+        return getName()+"@"+getDomain();
+    }
 }

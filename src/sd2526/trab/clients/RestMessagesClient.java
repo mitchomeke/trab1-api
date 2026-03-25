@@ -44,14 +44,14 @@ public class RestMessagesClient implements Messages{
         config.property(ClientProperties.READ_TIMEOUT,READ_TIMEOUT);
         config.property(ClientProperties.CONNECT_TIMEOUT,CONNECT_TIMEOUT);
         this.client = ClientBuilder.newClient(config);
-        target = client.target(serverURI).path(RestUsers.PATH);
+        target = client.target(serverURI).path(RestMessages.PATH);
     }
 
     @Override
     public Result<String> postMessage(String pwd, Message msg) {
         for (int i = 0; i < MAX_RETRIES;i++){
             try {
-                Response r = target.path(msg.getSender()).path(RestMessages.PATH)
+                Response r = target.path(msg.getSender())
                         .queryParam(RestMessages.PWD,pwd)
                         .request().accept(MediaType.APPLICATION_JSON)
                         .post(Entity.entity(msg,MediaType.APPLICATION_JSON));
@@ -78,15 +78,17 @@ public class RestMessagesClient implements Messages{
     @Override
     public Result<Message> getInboxMessage(String name, String mid, String pwd) {
         try {
-            Response r = target.path(name).path(RestMessages.PATH).
-                    path(RestMessages.MBOX).path(mid).queryParam(RestMessages.PWD,pwd).request().
+            Response r = target.path(RestMessages.MBOX).path(name).path(mid)
+                    .queryParam(RestMessages.PWD,pwd).request().
                     accept(MediaType.APPLICATION_JSON).get();
             int statusCode = r.getStatus();
             if (statusCode != Response.Status.OK.getStatusCode()){
                 return Result.error(getErrorCodeFrom(statusCode));
             }
             return Result.ok(r.readEntity(Message.class));
-        } catch (Exception x ){
+        } catch (ProcessingException e ){
+            Result.error(Result.ErrorCode.TIMEOUT);
+        } catch (Exception x){
             x.printStackTrace();
         }
         return Result.error(Result.ErrorCode.TIMEOUT);
@@ -94,8 +96,8 @@ public class RestMessagesClient implements Messages{
 
     @Override
     public Result<List<String>> getAllInboxMessages(String name, String pwd) {
-        Response r = target.path(name).path(RestMessages.PATH).
-                path(RestMessages.MBOX).queryParam(RestMessages.PWD,pwd).request().
+        Response r = target.path(RestMessages.MBOX).path(name)
+                .queryParam(RestMessages.PWD,pwd).request().
                 accept(MediaType.APPLICATION_JSON).get();
         int statusCode = r.getStatus();
         if (statusCode != Response.Status.OK.getStatusCode()){
@@ -106,15 +108,15 @@ public class RestMessagesClient implements Messages{
 
     @Override
     public Result<Void> removeInboxMessage(String name, String mid, String pwd) {
-        Response r = target.path(name).path(RestMessages.PATH).
-                path(RestMessages.MBOX).path(mid).queryParam(RestMessages.PWD,pwd).
+        Response r = target.path(RestMessages.MBOX).
+                path(name).path(mid).queryParam(RestMessages.PWD,pwd).
                 request().accept(MediaType.APPLICATION_JSON).delete();
         return voidResult(r);
     }
 
     @Override
     public Result<Void> deleteMessage(String name, String mid, String pwd) {
-        Response r = target.path(name).path(RestMessages.PATH).
+        Response r = target.path(name).
                 path(mid).queryParam(RestMessages.PWD,pwd).
                 request().accept(MediaType.APPLICATION_JSON).delete();
               return voidResult(r);
@@ -122,8 +124,8 @@ public class RestMessagesClient implements Messages{
 
     @Override
     public Result<List<String>> searchInbox(String name, String pwd, String query) {
-        Response r = target.path(name).path(RestMessages.PATH).
-                path(RestMessages.MBOX).queryParam(RestMessages.PWD,pwd).
+        Response r = target.path(RestMessages.MBOX).
+                path(name).queryParam(RestMessages.PWD,pwd).
                 queryParam(RestMessages.QUERY,query).request().
                 accept(MediaType.APPLICATION_JSON).get();
 
@@ -134,10 +136,15 @@ public class RestMessagesClient implements Messages{
         return Result.ok(r.readEntity(new GenericType<List<String>>(){}));
     }
     private Result<Void> voidResult(Response r){
-        int statusCode = r.getStatus();
-        if (statusCode != Response.Status.OK.getStatusCode()){
+        try {
+            int statusCode = r.getStatus();
+            if (statusCode == Response.Status.OK.getStatusCode()
+                    || statusCode == Response.Status.NO_CONTENT.getStatusCode()) {
+                return Result.ok(null);
+            }
             return Result.error(getErrorCodeFrom(statusCode));
+        } finally {
+            r.close();
         }
-        return Result.ok(r.readEntity(new GenericType<Void>(){}));
-    }
+        }
 }

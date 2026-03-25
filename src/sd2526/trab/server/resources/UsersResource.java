@@ -24,11 +24,9 @@ import java.util.logging.Logger;
 @Singleton
 public class UsersResource implements RestUsers {
     private final Hibernate hibernate;
-    private final Map<String, User> users;
     public static Logger Log = Logger.getLogger(UsersResource.class.getName());
 
     public UsersResource() {
-        this.users = new ConcurrentHashMap<String, User>();
         hibernate = Hibernate.getInstance();
     }
 
@@ -43,6 +41,9 @@ public class UsersResource implements RestUsers {
         if (user.getName() == null || user.getPwd() == null || user.getDisplayName() == null
                 || user.getDomain() == null) {
             Log.info("User object invalid.");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
+        }
+        if (!user.getDomain().equals(System.getProperty("mydomain"))){
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
 
@@ -107,13 +108,16 @@ public class UsersResource implements RestUsers {
             Log.info("Some Info Credentials may be null");
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        info.setName(name);
-        info.setPwd(pwd);
-        User var;
-        if ((var = getUser(name,pwd)) != null){
+        User existingUser = getUser(name,pwd);
+        if (existingUser == null){
+            throw new WebApplicationException(Response.Status.FORBIDDEN);
+        }
+
+        existingUser.setDisplayName(info.getDisplayName());
+        existingUser.setPwd(info.getPwd());
             try {
                 hibernate.update(info);
-                return info;
+                return existingUser;
             } catch (StaleObjectStateException s) {
                 Log.info("Data changed while updating");
                 s.printStackTrace();
@@ -128,10 +132,6 @@ public class UsersResource implements RestUsers {
                 x.printStackTrace();
                 throw new WebApplicationException(Response.Status.INTERNAL_SERVER_ERROR);
             }
-        } else {
-            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
-        }
-
 }
 
     @DELETE
@@ -170,7 +170,7 @@ public class UsersResource implements RestUsers {
     @GET
     @Produces(MediaType.APPLICATION_JSON)
     @Consumes({MediaType.APPLICATION_JSON})
-    @Path("/{"+NAME+"}")
+    @Path("/search")
     @Override
     public List<User> searchUsers(@PathParam(NAME) String name, @QueryParam(PWD) String pwd, String pattern) {
         Log.info("searchUsers : name = " + name + "; pwd = " + pwd + "; pattern = " + pattern);
