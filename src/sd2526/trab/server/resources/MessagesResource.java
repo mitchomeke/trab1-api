@@ -6,9 +6,15 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import sd2526.trab.api.Message;
 import sd2526.trab.api.User;
+import sd2526.trab.api.java.Messages;
+import sd2526.trab.api.java.Result;
 import sd2526.trab.api.rest.RestMessages;
+import sd2526.trab.clients.RestMessagesClient;
+import sd2526.trab.clients.RestUsersClient;
 import sd2526.trab.server.persistence.Hibernate;
 import sd2526.trab.*;
+
+import java.net.URI;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
@@ -16,18 +22,20 @@ import sd2526.trab.api.*;
 
 @Singleton
 public class MessagesResource implements RestMessages {
-    private final UsersResource users;
+    private final RestUsersClient users;
     private final Hibernate hibernate;
-    private final String domain;
+    private final String myDomain;
     private final Discovery discovery;
+    private static final String SECRT = "SECRET";
 
     private static Logger log = Logger.getLogger(MessagesResource.class.getName());
 
-    public MessagesResource(UsersResource users){
-        this.users = users;
+    public MessagesResource(){
+        myDomain = System.getProperty("mydomain","defaultDomain");
+        discovery = Discovery.getInstance();
+        URI userServerUri = discovery.lookup(myDomain,"users");
+        users = new RestUsersClient(userServerUri);
         hibernate = Hibernate.getInstance();
-        domain = System.getProperty("mydomain","defaultDomain");
-        discovery = Discovery.DISCOVERY_ADDR;
     }
 
     @POST
@@ -43,8 +51,59 @@ public class MessagesResource implements RestMessages {
             log.info("Message object invalid or Password is Null");
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        User user = users.getUser(msg.getSender(),pwd);
+        Result<User> result = users.getUser(msg.getSender(),pwd);
+        User sender = result.value();
+        if (result.isOK()){
+            String generatedId = UUID.randomUUID().toString();
+            msg.setId(generatedId);
+            msg.setCreationTime(System.currentTimeMillis());
+            Set<String> recipients = msg.getDestination();
+            Set<String> localNames = new HashSet<>();
+            Set<String> remoteDomain = new HashSet<>();
+            String formatSender = String.format("%s <%s@%s>",sender.getDisplayName(),sender.getName(),sender.getDomain());
+            msg.setSender(formatSender);
+            for (String name : recipients){
+                if (name.contains("@")){
+                    String[] splitName = name.split("@");
+                    String userPart = splitName[0];
+                    String domainPart = splitName[1];
 
+                    if (domainPart.equals(myDomain)){
+                        localNames.add(userPart);
+                    } else {
+                        remoteDomain.add(domainPart);
+                    }
+                } else {
+                    localNames.add(name);
+                }
+            }
+            for(String name : localNames){
+                if (!users.getUser(name,null).isOK()){
+                    throw new WebApplicationException("Recipient" + name + "does not exist" + Result.ErrorCode.NOT_FOUND);
+                }
+            }
+            hibernate.persist(msg);
+            if (!remoteDomain.isEmpty()){
+                propagateToRemote(msg,remoteDomain);
+            }
+        } else {
+            throw new WebApplicationException("Sender" + msg.getSender() + "does not exist"+ Result.ErrorCode.NOT_FOUND);
+        }
+        return msg.getId();
+    }
+
+    private void propagateToRemote(Message msg, Set<String> remoteDomain) {
+        new Thread(() -> {
+            try {
+                for (String domain : remoteDomain){
+                    URI serviceURI = discovery.lookup(domain, Messages.SERVICE_NAME);
+                    var messagesClient = new RestMessagesClient(serviceURI);
+                    messagesClient.postMessage(SECRT,msg);
+                }
+            }catch (Exception x){
+                x.printStackTrace();
+            }
+        }).start();
     }
 
     @GET
