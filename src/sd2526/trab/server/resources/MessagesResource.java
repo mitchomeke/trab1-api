@@ -107,17 +107,43 @@ public class MessagesResource implements RestMessages {
     }
 
     @GET
-    @Path("/{"+NAME+"}")
+    @Path("/{"+NAME+"}/{"+MID+"}")
     @Produces(MediaType.APPLICATION_JSON)
     @Override
-    public Message getMessage(@PathParam(NAME) String name, String mid, @QueryParam(PWD) String pwd) {
+    public Message getMessage(@PathParam(NAME) String name, @PathParam(MID) String mid, @QueryParam(PWD) String pwd) {
         log.info("getSender : name = " + name + "; pwd = " + pwd + "message id : mid = " + mid);
         if (name == null || pwd == null || mid == null){
             log.info("Name or Password or Message Id null.");
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        User user = users.getUser(name,pwd);
+        Result<User> result = users.getUser(name,pwd);
+        if (!result.isOK()){
+            throw new WebApplicationException("User does no exist: " + name + Response.Status.NOT_FOUND);
+        } else {
+            User user = result.value();
+            String Domain  = user.getDomain();
+                if(myDomain.equals(Domain)){
+                    Message msg = hibernate.get(Message.class,mid);
+                    if (msg == null){
+                        throw new WebApplicationException(Response.Status.NOT_FOUND);
+                    }
+                    if (msg.getDestination().contains(name) || msg.getDestination().contains(name + "@"+ myDomain)){
+                        return msg;
 
+                    } else {
+                      throw new WebApplicationException(Response.Status.CONFLICT);
+                    }
+                } else {
+                    URI serviceUri = discovery.lookup(Domain,Messages.SERVICE_NAME);
+                    var messagesClient = new RestMessagesClient(serviceUri);
+                    Result<Message> messageResult = messagesClient.getInboxMessage(name, mid, pwd);
+                    if (messageResult.isOK()){
+                        return messageResult.value();
+                    } else {
+                        throw new WebApplicationException(messageResult.toString(),Response.Status.NOT_FOUND);
+                    }
+                }
+        }
     }
 
     @GET
@@ -131,29 +157,120 @@ public class MessagesResource implements RestMessages {
             log.info("Name or Password or Query null.");
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-
+        Result<User> userResult = users.getUser(name,pwd);
+        if (!userResult.isOK()){
+            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
+        } else {
+            User user = userResult.value();
+            String domain = user.getDomain();
+            if (domain.equals(myDomain)){
+                String queryString = query.toLowerCase();
+                String jpql = "SELECT m FROM Message m WHERE (LOWER(m.subject) LIKE '%" + queryString + "%' " +
+                        "OR LOWER(m.contents) LIKE '%" + queryString + "%')";
+                List<Message> messages = hibernate.jpql(jpql,Message.class);
+                return getStrings(name,messages,domain);
+            } else {
+                URI serverUri = discovery.lookup(domain,Messages.SERVICE_NAME);
+                var client = new RestMessagesClient(serverUri);
+                Result<List<String>> resultList = client.searchInbox(name,pwd,query);
+                if (!resultList.isOK()){
+                    throw new WebApplicationException(Response.Status.CONFLICT);
+                } else {
+                    return resultList.value();
+                }
+            }
+        }
+    }
+    private static List<String> getStrings(String name, List<Message> messages, String domain) {
+        List<String> messageIds = new ArrayList<>();
+        if (messages != null){
+            for (Message msg : messages){
+                if (msg.getDestination().contains(name) || msg.getDestination().contains(name +"@"+ domain)){
+                    messageIds.add(msg.getId());
+                }
+            }
+        }
+        return messageIds;
     }
 
 
     @DELETE
-    @Path("/{"+NAME+"}")
+    @Path("/{"+NAME+"}/{"+MID+"}")
     @Consumes(MediaType.APPLICATION_JSON)
     @Override
-    public void removeFromUserInbox(@PathParam(NAME) String name, String mid, @QueryParam(PWD) String pwd) {
-        Message message = getMessage(name,mid,pwd);
-
+    public void removeFromUserInbox(@PathParam(NAME) String name, @PathParam(MID) String mid, @QueryParam(PWD) String pwd) {
+        log.info("getUserName : name = " + name + "; pwd = " + pwd + "message id : id = " + mid);
+        if (name == null || pwd == null || mid == null){
+            log.info("Name or Password or Message id null.");
+            throw new WebApplicationException(Response.Status.BAD_REQUEST);
+        }
+        Result<User> userResult = users.getUser(name,pwd);
+        if (!userResult.isOK()){
+            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
+        }
+        else {
+            User user = userResult.value();
+            String domain = user.getDomain();
+            if (domain.equals(myDomain)){
+                Message msg = hibernate.get(Message.class,mid);
+                if (msg == null){
+                    throw new WebApplicationException(Response.Status.NOT_FOUND);
+                }
+                if (msg.getDestination().contains(name) || msg.getDestination().contains(name+"@"+domain)){
+                    if(msg.getDestination().remove(name) || msg.getDestination().remove(name+"@"+domain)){
+                        hibernate.update(msg);
+                    }
+                } else {
+                    throw new WebApplicationException(Response.Status.CONFLICT);
+                }
+            } else {
+                URI serverURI = discovery.lookup(domain,Messages.SERVICE_NAME);
+                var client = new RestMessagesClient(serverURI);
+                Result<Void> res = client.removeInboxMessage(name,mid,pwd);
+                if (!res.isOK()){
+                    throw new WebApplicationException(Response.Status.CONFLICT);
+                }
+            }
+        }
     }
 
     @DELETE
-    @Path("/{"+NAME+"}")
+    @Path("/{"+NAME+"}/{"+MID+"}")
     @Consumes(MediaType.APPLICATION_JSON)
     @Override
-    public void deleteMessage(@PathParam(NAME) String name, String mid, @QueryParam(PWD) String pwd) {
+    public void deleteMessage(@PathParam(NAME) String name, @PathParam(MID) String mid, @QueryParam(PWD) String pwd) {
         log.info("getSenderName : name = " + name + "; pwd = " + pwd + "message id : id = " + mid);
         if (name == null || pwd == null || mid == null){
             log.info("Name or Password or Message id null.");
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
-        User user;
+        Result<User> userResult = users.getUser(name,pwd);
+        if (!userResult.isOK()){
+            throw new WebApplicationException(Response.Status.UNAUTHORIZED);
+        } else {
+            User user = userResult.value();
+            String domain = user.getDomain();
+            if (domain.equals(myDomain)){
+                Message msg = hibernate.get(Message.class,mid);
+                if (msg == null){
+                    throw new WebApplicationException(Response.Status.NOT_FOUND);
+                }
+                if (msg.getSender().equals(name) || msg.getSender().equals(name+"@"+domain)){
+                    Long now = System.currentTimeMillis();
+                    Long messageTime = msg.getCreationTime();
+                    if (now-messageTime <= 30000){
+                        hibernate.delete(msg);
+                    } else {
+                        throw new WebApplicationException("Too late to delete" + Response.Status.FORBIDDEN);
+                    }
+                }
+            }
+            URI serverUri = discovery.lookup(domain,Messages.SERVICE_NAME);
+            var client = new RestMessagesClient(serverUri);
+            Result<Void> res = client.deleteMessage(name,mid,pwd);
+            if (!res.isOK()){
+                throw new WebApplicationException(Response.Status.CONFLICT);
+            }
+        }
     }
 }
